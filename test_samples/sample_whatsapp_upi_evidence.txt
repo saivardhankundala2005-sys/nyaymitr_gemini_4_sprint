@@ -1,0 +1,55 @@
+================================================================================
+         ELECTRONIC EVIDENCE EXPORT: WHATSAPP CHAT & UPI PAYMENT LOG
+    Prepared for BSA 2023 Section 63(4) Electronic Evidence Certification
+================================================================================
+
+DEVICE & CUSTODIAN METADATA
+---------------------------
+Custodian / Complainant : Ramesh Kumar Sharma
+Device Make & Model     : Samsung Galaxy S23 (Model SM-S911B/DS, 256GB)
+Operating System        : Android 14 (One UI 6.1, Build UP1A.231005.007)
+Source Application      : WhatsApp Messenger v2.25.2.78 & BHIM/GPay UPI App
+Export Date & Time (IST): 11-Feb-2025 14:22:08 IST (UTC+05:30)
+Victim Phone Number     : +91-98490-00112 (Airtel SIM, Hyderabad, Telangana)
+Suspect WhatsApp Number : +91-81234-00987 (Display Name: "Vikram - KYC Desk")
+Suspect UPI VPA         : kyc.verify.desk88@okaxis
+
+--------------------------------------------------------------------------------
+SECTION A: WHATSAPP CHAT EXPORT (UNALTERED TEXT LOG)
+--------------------------------------------------------------------------------
+[10/02/2025, 10:14:03 AM] +91-81234-00987 (Vikram - KYC Desk): Namaste Ramesh ji, I am calling from SBI Head Office KYC Verification Department. Your bank account ending 4418 will be frozen today at 12:00 PM due to pending PAN-Aadhaar re-KYC.
+[10/02/2025, 10:15:19 AM] Ramesh Kumar Sharma: Sir my KYC was already done last year at Banjara Hills branch. Why will it be blocked?
+[10/02/2025, 10:16:02 AM] +91-81234-00987 (Vikram - KYC Desk): Sir this is RBI mandatory 2025 digital verification. To avoid immediate account freeze, send a refundable verification deposit of Rs 1,45,000 via UPI to our official RBI escrow handle kyc.verify.desk88@okaxis. The amount will auto-credit back in 5 minutes with KYC code.
+[10/02/2025, 10:17:45 AM] Ramesh Kumar Sharma: Why Rs 1,45,000? That is a very large amount.
+[10/02/2025, 10:18:11 AM] +91-81234-00987 (Vikram - KYC Desk): Do not worry sir, it matches your current savings slab. If not completed within 10 minutes, your account and all fixed deposits will be locked for 90 days. Please transfer immediately and share UTR screenshot.
+[10/02/2025, 10:21:54 AM] Ramesh Kumar Sharma: I have transferred Rs 1,45,000 just now. UTR is 504129884122. Please send it back immediately.
+[10/02/2025, 10:22:18 AM] +91-81234-00987 (Vikram - KYC Desk): Received UTR 504129884122. Server is verifying, wait 2 minutes.
+[10/02/2025, 10:29:40 AM] Ramesh Kumar Sharma: Sir it has been 7 minutes and no money came back! Why are you not picking up my calls?
+[10/02/2025, 10:34:12 AM] Ramesh Kumar Sharma: Hello?? Please refund my Rs 1,45,000! I am calling 1930 Cyber Crime Helpline now!
+[10/02/2025, 10:35:00 AM] <System Notice: You can no longer message this contact. Profile photo disappeared.>
+
+--------------------------------------------------------------------------------
+SECTION B: UPI TRANSACTION RECEIPT & BANK SMS LOG
+--------------------------------------------------------------------------------
+Transaction Status      : COMPLETED / DEBITED
+Transaction Date & Time : 10-Feb-2025 10:21:47 IST
+Amount Debited          : INR 1,45,000.00 (Rupees One Lakh Forty-Five Thousand Only)
+UPI Reference / UTR No. : 504129884122
+NPCI Transaction ID     : SBI25021010214799812044
+Remitter Bank & Account : State Bank of India, Banjara Hills Branch (A/C ending 4418)
+Beneficiary UPI VPA     : kyc.verify.desk88@okaxis
+Beneficiary Bank        : Axis Bank Ltd.
+Cyber Crime Ack. No.    : 33602250019482 (Reported via 1930 / cybercrime.gov.in at 10:42 IST)
+
+Bank SMS Confirmation (Sender: AX-SBIUPI, Received 10-Feb-2025 10:21:49 IST):
+"Dear UPI user A/C X4418 debited by Rs.1,45,000.00 on date 10Feb25 trf to
+kyc.verify.desk88@okaxis Refno 504129884122. If not done by u, call 1800111109."
+
+--------------------------------------------------------------------------------
+DECLARATION OF INTEGRITY
+--------------------------------------------------------------------------------
+This text log was exported directly from the original Samsung Galaxy S23 device
+in the regular and lawful custody of Ramesh Kumar Sharma without any alteration,
+editing, or tampering, for filing along with the BSA 2023 Section 63(4)
+Schedule Certificate before the Investigating Officer / Competent Court.
+================================================================================

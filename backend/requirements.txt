@@ -1,0 +1,18 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+google-genai>=3.11.0
+rank-bm25>=0.2.2
+duckdb>=1.1.0
+pypdf>=5.0.0
+pydantic>=2.9.0
+numpy>=2.0.0
+python-multipart>=0.0.12
+python-dotenv>=1.0.1
+httpx>=0.27.0
+reportlab>=4.2.0
+pytest>=8.3.0
+
+# Optional packages (imported gracefully if installed/supported on platform):
+# google-cloud-firestore>=2.19.0
+# faiss-cpu>=1.9.0
+# weasyprint>=63.0

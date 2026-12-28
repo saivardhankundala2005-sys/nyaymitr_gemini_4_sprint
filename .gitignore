@@ -1,0 +1,36 @@
+# Secrets & Environment Variables (NEVER COMMIT)
+.env
+.env.*
+**/.env
+**/.env.*
+*.local
+
+# Local user/runtime state
+backend/data/local_nyayamitra.db*
+backend/data/*/.embed_checkpoint.npz
+nyayamitra/.users.json
+nyayamitra/.workspace_data.json
+nyayamitra/.workspaces/
+
+# Dependencies & Build Artifacts
+node_modules/
+frontend/node_modules/
+frontend/.next/
+backend/.venv/
+.venv/
+venv/
+__pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+dist/
+build/
+
+# Third-party cloned reference repos
+google_skills/
+xqcstack/
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
