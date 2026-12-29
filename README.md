@@ -1,6 +1,15 @@
 # NyayaMitra AI — Multilingual Indian Legal Intelligence Platform (Gemini 4 Sprint)
 
-**NyayaMitra AI** is a multilingual Indian civic-legal intelligence platform built with **Next.js 15**, **FastAPI**, **Google Cloud Firestore**, and the **Google Gemini 4 API** (`gemini-helium`, `gemini-4-neon`, `gemini-decision-2`, `gemini-embedding-2`, `gemini-live-1`, `gemini-transcribe-1`, `gemini-3.8-flash-lite-tts`).
+## Live Deployments (Both Editions Available — Use Accordingly)
+
+| Edition | Stack | Live URL | When to Use |
+| :--- | :--- | :--- | :--- |
+| **Flagship Web App (Google Cloud Run)** | Next.js 15 + FastAPI + WebRTC Voice | **[https://nyayamitra-frontend-kbghb55byq-el.a.run.app](https://nyayamitra-frontend-kbghb55byq-el.a.run.app)** · [API Docs](https://nyayamitra-backend-kbghb55byq-el.a.run.app/docs) | Full 3-column resizable UI, Framer Motion Command Center & live WebRTC Voice Orb *(subject to GCP credit quota)*. |
+| **Free Mirror (Streamlit Community Cloud)** | Pure Python (`streamlit_app.py`) + Same RAG v2 & Toolkit | **Deploy at [share.streamlit.io](https://share.streamlit.io)** *(Main file: `streamlit_app.py`)* | 100% free always-on backup with the exact same Gemini 4 RAG v2, multi-turn memory, clarifying questions + Skip, FIR OCR, BSA § 63, NyayaClock & SC Matrix. |
+
+> **Note:** Both links share the exact same Gemini 4 backend services (`backend/app/services/`). If Google Cloud Run credits are exhausted, use the **Streamlit Community Cloud** edition (or add your own Gemini API key in the sidebar).
+
+**NyayaMitra AI** is a multilingual Indian civic-legal intelligence platform built with **Next.js 15**, **FastAPI**, **Streamlit**, **Google Cloud Firestore**, and the **Google Gemini 4 API** (`gemini-helium`, `gemini-4-neon`, `gemini-decision-2`, `gemini-embedding-2`, `gemini-live-1`, `gemini-transcribe-1`, `gemini-3.8-flash-lite-tts`).
 
 Designed for both everyday citizens and advocates across **English, हिन्दी (Hindi), తెలుగు (Telugu), and தமிழ் (Tamil)**, NyayaMitra AI delivers verified primary-source legal guidance, real-time regional voice, FIR/notice OCR, Supreme Court empirical analytics, and court-ready legal drafting.
 
