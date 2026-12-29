@@ -7,7 +7,7 @@
 | Edition | Tech Stack | Live URL | When to Use |
 | :--- | :--- | :--- | :--- |
 | **Flagship Web App (Google Cloud Run)** | Next.js 15 + FastAPI + Framer Motion + WebRTC Voice | **[https://nyayamitra-frontend-kbghb55byq-el.a.run.app](https://nyayamitra-frontend-kbghb55byq-el.a.run.app)** · [API Docs](https://nyayamitra-backend-kbghb55byq-el.a.run.app/docs) | Full resizable 3-column ChatGPT/Gemini interface, futuristic Home Page, and live WebRTC Voice Orb *(subject to GCP credit quota)*. |
-| **Free Always-On Mirror (Streamlit Cloud)** | Pure Python (`streamlit_app.py`) + Same Gemini 4 RAG v2 & Toolkit | **Deploy at [share.streamlit.io](https://share.streamlit.io)** *(Main file: `streamlit_app.py`)* | 100% free backup running the exact same backend services in-process (RAG v2, multi-turn memory, clarifying questions + Skip, FIR OCR, BSA § 63, NyayaClock, SC Matrix). |
+| **Free Always-On Mirror (Streamlit Cloud)** | Pure Python (`streamlit_app.py`) + Same Gemini 4 RAG v2 & Toolkit | **[https://nyaymitrgemini4sprint.streamlit.app](https://nyaymitrgemini4sprint.streamlit.app)** | 100% free backup running the exact same backend services in-process (RAG v2, multi-turn memory, clarifying questions + Skip, FIR OCR, BSA § 63, NyayaClock, SC Matrix). |
 
 > **Note:** Both editions share the exact same Gemini 4 backend services (`backend/app/services/`). If Google Cloud Run credits are exhausted, use the **Streamlit Community Cloud** edition (or add an optional BYOK Gemini API key in Settings/Sidebar).
 

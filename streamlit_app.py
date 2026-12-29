@@ -32,19 +32,20 @@ try:
 except Exception:
     pass
 
+from app.db.firestore_repo import WorkspaceRepository  # noqa: E402
 from app.services.fir_analyzer import FirAnalyzerService  # noqa: E402
 from app.services.gemini_copilot import GeminiLegalCopilot  # noqa: E402
 from app.services.guardrails import evaluate_input_guardrails, get_guardrails_policy, sanitize_output_guardrails  # noqa: E402
 from app.services.hybrid_rag import HybridRAGEngine  # noqa: E402
 from app.services.outcome_engine import OutcomeEngine  # noqa: E402
-from app.services.pdf_service import generate_bilingual_pdf  # noqa: E402
+from app.services.pdf_service import generate_bilingual_action_plan_pdf  # noqa: E402
 from app.services.toolkit_service import ToolkitService  # noqa: E402
 from app.services.tracker_service import (  # noqa: E402
     PUBLIC_SAMPLE_DOCKETS,
-    extract_order_timeline,
+    TrackerService,
     parse_cnr_number,
 )
-from app.services.voice_service import transcribe_audio  # noqa: E402
+from app.services.voice_service import VoiceService  # noqa: E402
 
 st.set_page_config(
     page_title="NyayaMitra AI — Indian Legal Intelligence",
@@ -83,15 +84,18 @@ st.markdown(
 
 @st.cache_resource(show_spinner="Loading Bare Acts (1,843 chunks) & Supreme Court Index (300 cases)...")
 def load_engines():
+    repo = WorkspaceRepository()
     rag = HybridRAGEngine()
     copilot = GeminiLegalCopilot(rag_engine=rag)
-    fir = FirAnalyzerService(rag_engine=rag)
+    fir = FirAnalyzerService(rag_engine=rag, repo=repo)
     outcome = OutcomeEngine()
     toolkit = ToolkitService()
-    return rag, copilot, fir, outcome, toolkit
+    tracker = TrackerService()
+    voice = VoiceService()
+    return rag, copilot, fir, outcome, toolkit, tracker, voice
 
 
-rag_engine, copilot, fir_service, outcome_engine, toolkit_service = load_engines()
+rag_engine, copilot, fir_service, outcome_engine, toolkit_service, tracker_service, voice_service = load_engines()
 
 # Session state defaults
 if "chat_messages" not in st.session_state:
@@ -261,7 +265,7 @@ elif page == "Ask & Voice Copilot":
         audio_file = st.audio_input("Regional Voice Input (EN / हिं / తె / த)")
         if audio_file is not None and st.button("Transcribe & Ask Voice Query"):
             with st.spinner("Transcribing regional legal audio..."):
-                tr = transcribe_audio(
+                tr = voice_service.transcribe_audio(
                     audio_bytes=audio_file.getvalue(),
                     mime_type="audio/wav",
                     language=language,
@@ -353,11 +357,11 @@ elif page == "FIR & Notice OCR":
             st.warning("Upload a file or paste text first.")
         else:
             with st.spinner("Running 288 DPI OCR + Calibrated Legal Triage..."):
-                report = fir_service.analyze_fir(
+                report = fir_service.analyze(
                     file_bytes=uploaded.getvalue() if uploaded else None,
                     filename=uploaded.name if uploaded else None,
                     mime_type=uploaded.type if uploaded else None,
-                    pasted_text=pasted.strip() or None,
+                    text=pasted.strip() or None,
                     language=language,
                     redact_pii=redact_pii,
                     api_key_override=api_key_override,
@@ -392,7 +396,7 @@ elif page == "FIR & Notice OCR":
         for s in report.get("immediate_next_steps") or []:
             st.markdown(f"- {s}")
 
-        pdf_bytes = generate_bilingual_pdf(report, language=language)
+        pdf_bytes = generate_bilingual_action_plan_pdf(report, language=language)
         st.download_button(
             "Download Bilingual Action Plan PDF",
             data=pdf_bytes,
@@ -443,7 +447,7 @@ elif page == "Legal Toolkit":
                 st.markdown(f"### {res.get('title', 'Legal Draft')}")
                 st.caption(res.get("statutory_header", ""))
                 st.text_area("Draft Body", res.get("draft_body", ""), height=260)
-                pdf_b = toolkit_service.render_draft_pdf(res)
+                pdf_b = toolkit_service.render_legal_draft_pdf(res)
                 st.download_button("Download Draft PDF", data=pdf_b, file_name="nyayamitra-legal-draft.pdf", mime="application/pdf")
 
     with t2:
@@ -474,7 +478,7 @@ elif page == "Legal Toolkit":
                 st.warning("Cropped screenshot detected — export the full unedited chat/file for strongest admissibility.")
             st.markdown("**Part A (Custodian Declaration):** " + str(res.get("part_a_declaration", "")))
             st.markdown("**Part B (Technical Validation):** " + str(res.get("part_b_technical_note", "")))
-            pdf_b = toolkit_service.render_bsa63_pdf(res)
+            pdf_b = toolkit_service.render_bsa63_certificate_pdf(res)
             st.download_button("Download BSA § 63(4) Certificate PDF", data=pdf_b, file_name="bsa63-certificate.pdf", mime="application/pdf")
 
     with t3:
@@ -532,7 +536,7 @@ elif page == "Legal Toolkit":
         dispute = st.selectbox("Dispute Type", ["criminal_compoundable", "cheque_bounce", "bank_utility", "family", "commercial", "consumer", "other"])
         claim = st.number_input("Claim Value (INR)", min_value=0, value=300000, step=50000)
         if st.button("Check Free Legal Aid & ADR Eligibility", type="primary"):
-            res = toolkit_service.check_nalsa_adr(
+            res = toolkit_service.evaluate_nalsa_and_adr(
                 categories=cats, annual_income_inr=int(income), state=state_in, dispute_type=dispute, claim_value_inr=int(claim)
             )
             if res.get("eligible_for_free_aid"):
@@ -592,7 +596,7 @@ elif page == "Case Tracker":
     order_pdf = st.file_uploader("Upload Court Order PDF", type=["pdf"], key="order_up")
     if order_pdf and st.button("Extract Court Timeline", type="primary"):
         with st.spinner("Extracting hearing dates & stages..."):
-            tl = extract_order_timeline(
+            tl = tracker_service.extract_order_timeline(
                 file_bytes=order_pdf.getvalue(),
                 filename=order_pdf.name,
                 mime_type="application/pdf",
