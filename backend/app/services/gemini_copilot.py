@@ -22,6 +22,62 @@ logger = logging.getLogger(__name__)
 
 _THOUGHT_TYPES = frozenset({"thought", "thinking", "thought_summary", "reasoning"})
 _RAW_TAG_RE = re.compile(r"\s*\[(?:SOURCE|SC)_\d+\]")
+_CLARIFY_START = "<!--CLARIFY_JSON-->"
+_CLARIFY_END = "<!--/CLARIFY_JSON-->"
+_CLARIFY_BLOCK_RE = re.compile(r"<!--CLARIFY_JSON-->(.*?)<!--/CLARIFY_JSON-->", re.DOTALL)
+_CLARIFY_UNCLOSED_RE = re.compile(r"<!--CLARIFY_JSON-->.*$", re.DOTALL)
+
+
+def _extract_clarifying_questions(raw_text: str) -> tuple[str, List[Dict[str, Any]]]:
+    """Parse and strip <!--CLARIFY_JSON-->...<!--/CLARIFY_JSON--> (and any unclosed tail) from answer text."""
+    if not raw_text:
+        return "", []
+
+    questions: List[Dict[str, Any]] = []
+    match = _CLARIFY_BLOCK_RE.search(raw_text)
+    if match:
+        json_blob = match.group(1).strip()
+        # Strip optional markdown code fences if the model wrapped the JSON payload
+        if json_blob.startswith("```"):
+            json_blob = re.sub(r"^```(?:json)?\s*", "", json_blob)
+            json_blob = re.sub(r"\s*```$", "", json_blob).strip()
+        try:
+            parsed = json.loads(json_blob)
+            if isinstance(parsed, list):
+                for idx, item in enumerate(parsed):
+                    if not isinstance(item, dict):
+                        continue
+                    q_text = str(item.get("question", "") or "").strip()
+                    if not q_text:
+                        continue
+                    entry: Dict[str, Any] = {
+                        "id": str(item.get("id") or f"q{idx + 1}").strip(),
+                        "question": q_text,
+                    }
+                    placeholder = item.get("placeholder")
+                    if isinstance(placeholder, str) and placeholder.strip():
+                        entry["placeholder"] = placeholder.strip()
+                    quick_opts = item.get("quick_options")
+                    if isinstance(quick_opts, list):
+                        cleaned_opts = [str(o).strip() for o in quick_opts if str(o).strip()]
+                        if cleaned_opts:
+                            entry["quick_options"] = cleaned_opts
+                    questions.append(entry)
+        except Exception as exc:
+            logger.warning("Failed to parse CLARIFY_JSON payload: %s", exc)
+
+    cleaned = _CLARIFY_BLOCK_RE.sub("", raw_text)
+    cleaned = _CLARIFY_UNCLOSED_RE.sub("", cleaned)
+    return cleaned.strip(), questions
+
+
+def _longest_marker_prefix_suffix(text: str, marker: str) -> int:
+    """Return the length of the longest non-empty suffix of `text` that is a prefix of `marker`."""
+    max_len = min(len(text), len(marker) - 1)
+    for length in range(max_len, 0, -1):
+        if text.endswith(marker[:length]):
+            return length
+    return 0
 
 
 def _is_thought_obj(obj: Any) -> bool:
@@ -129,11 +185,26 @@ ACTIVE PERSONA: ADVOCATE PRO MODE
 """
 
 
-def _build_system_instruction(persona_mode: Optional[str]) -> str:
+CLARIFYING_QUESTIONS_INSTRUCTION = """
+CLARIFYING QUESTIONS RULE:
+- If the user describes a real-world incident or legal problem (such as a road accident, fraud, assault, cheque bounce, dispute, or police refusal) AND critical facts are missing from the current message and <conversation_history> (e.g., date of incident for July 1, 2024 regime, city/state, injury/loss extent, whether FIR/MLC/notice was filed), ALWAYS provide concise immediate rights & urgent next steps first, AND THEN at the very end of your response append 2 to 4 short, practical clarifying questions wrapped in exact markers:
+<!--CLARIFY_JSON-->[{"id":"q1","question":"When did the incident happen?","placeholder":"e.g., Today / 15 Feb 2025","quick_options":["Today / Post-Jul 2024","Before Jul 2024","Not sure"]}]<!--/CLARIFY_JSON-->
+- If the user has ALREADY provided sufficient facts (including in <conversation_history>), or asks a pure definitional/statute question, do NOT emit <!--CLARIFY_JSON-->.
+"""
+
+SKIP_CLARIFICATION_INSTRUCTION = """
+CLARIFYING QUESTIONS OVERRIDE:
+- The user chose to skip clarifying questions. Do NOT ask any clarifying questions and do NOT emit <!--CLARIFY_JSON-->. Immediately deliver the complete, exhaustive step-by-step legal procedure covering the main applicable scenarios.
+"""
+
+
+def _build_system_instruction(persona_mode: Optional[str], skip_clarification: bool = False) -> str:
     mode = (persona_mode or "citizen").strip().lower()
-    if mode == "advocate":
-        return SYSTEM_INSTRUCTION + "\n" + ADVOCATE_PERSONA_INSTRUCTION
-    return SYSTEM_INSTRUCTION + "\n" + CITIZEN_PERSONA_INSTRUCTION
+    base = SYSTEM_INSTRUCTION + "\n" + (
+        ADVOCATE_PERSONA_INSTRUCTION if mode == "advocate" else CITIZEN_PERSONA_INSTRUCTION
+    )
+    clarify_block = SKIP_CLARIFICATION_INSTRUCTION if skip_clarification else CLARIFYING_QUESTIONS_INSTRUCTION
+    return base + "\n" + clarify_block
 
 
 def _format_sse(event: str, payload: Dict[str, Any]) -> str:
@@ -151,12 +222,35 @@ class GeminiLegalCopilot:
             return MODEL_DEEP, "high"
         return MODEL_FAST, "low"
 
+    def _build_retrieval_query(
+        self,
+        user_query: str,
+        history: Optional[List[Dict[str, str]]] = None,
+    ) -> str:
+        """Combine recent prior user turns with follow-up queries for context-aware RAG & regime detection."""
+        if not history:
+            return user_query
+        prior_user_msgs = [
+            str(turn.get("content", "") or "").strip()
+            for turn in history
+            if isinstance(turn, dict)
+            and str(turn.get("role", "") or "").strip().lower() == "user"
+            and str(turn.get("content", "") or "").strip()
+        ]
+        if not prior_user_msgs:
+            return user_query
+        recent_context = " ".join(prior_user_msgs[-2:])[:350].strip()
+        if not recent_context:
+            return user_query
+        return f"{recent_context}\n{user_query}"
+
     def _build_xml_input(
         self,
         user_query: str,
         retrieved_chunks: List[Dict[str, Any]],
         regime_analysis: Dict[str, Any],
         language: str = "en",
+        history: Optional[List[Dict[str, str]]] = None,
     ) -> str:
         source_blocks: List[str] = []
         for chunk in retrieved_chunks:
@@ -197,9 +291,25 @@ class GeminiLegalCopilot:
             "</regime_context>"
         )
 
+        history_xml = ""
+        if history:
+            turn_blocks: List[str] = []
+            for turn in history[-10:]:
+                if not isinstance(turn, dict):
+                    continue
+                role = xml_escape(str(turn.get("role", "user") or "user").strip().lower())
+                raw_content = str(turn.get("content", "") or "").strip()
+                if not raw_content:
+                    continue
+                if len(raw_content) > 1200:
+                    raw_content = raw_content[:1200] + "..."
+                turn_blocks.append(f'  <turn role="{role}">{xml_escape(raw_content)}</turn>')
+            if turn_blocks:
+                history_xml = "<conversation_history>\n" + "\n".join(turn_blocks) + "\n</conversation_history>\n\n"
+
         lang_note = f' language="{xml_escape(language)}"' if language else ""
         query_xml = f"<user_query{lang_note}>\n{xml_escape(user_query)}\n</user_query>"
-        return f"{sources_xml}\n\n{regime_xml}\n\n{query_xml}"
+        return f"{sources_xml}\n\n{regime_xml}\n\n{history_xml}{query_xml}"
 
     def _build_tools(
         self,
@@ -231,12 +341,13 @@ class GeminiLegalCopilot:
         tools: Optional[List[Dict[str, Any]]],
         stream: bool,
         persona_mode: str = "citizen",
+        skip_clarification: bool = False,
     ) -> Dict[str, Any]:
         # Interactions API: never pass deprecated temperature or top_k
         kwargs: Dict[str, Any] = {
             "model": model,
             "input": xml_input,
-            "system_instruction": _build_system_instruction(persona_mode),
+            "system_instruction": _build_system_instruction(persona_mode, skip_clarification=skip_clarification),
             "generation_config": {
                 "thinking_level": thinking_level,
                 "max_output_tokens": 32768,
@@ -314,6 +425,8 @@ class GeminiLegalCopilot:
         message: str,
         mode: str = "fast",
         previous_interaction_id: Optional[str] = None,
+        history: Optional[List[Dict[str, str]]] = None,
+        skip_clarification: bool = False,
         use_web_search: bool = False,
         file_search_store_name: Optional[str] = None,
         case_id: Optional[str] = None,
@@ -324,13 +437,20 @@ class GeminiLegalCopilot:
         api_key_override: Optional[str] = None,
     ) -> Dict[str, Any]:
         model, thinking_level = self._select_model_and_thinking(mode)
-        regime_analysis = self.rag.detect_regime(message, incident_date=incident_date)
+        retrieval_query = self._build_retrieval_query(message, history)
+        regime_analysis = self.rag.detect_regime(retrieval_query, incident_date=incident_date)
         retrieved_chunks = self.rag.retrieve(
-            message,
+            retrieval_query,
             top_k=top_k,
             api_key_override=api_key_override,
         )
-        xml_input = self._build_xml_input(message, retrieved_chunks, regime_analysis, language=language)
+        xml_input = self._build_xml_input(
+            message,
+            retrieved_chunks,
+            regime_analysis,
+            language=language,
+            history=history,
+        )
         tools = self._build_tools(
             use_web_search=use_web_search,
             file_search_store_name=file_search_store_name,
@@ -346,10 +466,23 @@ class GeminiLegalCopilot:
             tools=tools,
             stream=False,
             persona_mode=persona_mode,
+            skip_clarification=skip_clarification,
         )
-        interaction = client.interactions.create(**kwargs)
+        try:
+            interaction = client.interactions.create(**kwargs)
+        except Exception as first_exc:
+            if kwargs.pop("previous_interaction_id", None):
+                logger.warning(
+                    "interactions.create failed with previous_interaction_id; retrying with history fallback: %s",
+                    first_exc,
+                )
+                interaction = client.interactions.create(**kwargs)
+            else:
+                raise
+
         raw_answer = _extract_clean_answer_text(interaction)
-        sanitized = sanitize_output_guardrails(raw_answer)
+        clean_answer, clarifying_questions = _extract_clarifying_questions(raw_answer)
+        sanitized = sanitize_output_guardrails(clean_answer)
         answer_text = sanitized["text"]
 
         citations, confidence = self._verify_citations_natural(answer_text, retrieved_chunks)
@@ -362,6 +495,7 @@ class GeminiLegalCopilot:
             "citations": citations,
             "confidence": confidence,
             "retrieved_chunks": retrieved_chunks,
+            "clarifying_questions": clarifying_questions,
             "output_flags": sanitized["output_flags"],
         }
 
@@ -376,6 +510,8 @@ class GeminiLegalCopilot:
         conversation_id: str,
         mode: str = "fast",
         previous_interaction_id: Optional[str] = None,
+        history: Optional[List[Dict[str, str]]] = None,
+        skip_clarification: bool = False,
         use_web_search: bool = False,
         file_search_store_name: Optional[str] = None,
         case_id: Optional[str] = None,
@@ -389,9 +525,10 @@ class GeminiLegalCopilot:
         guardrails: Optional[Dict[str, Any]] = None,
     ) -> Generator[str, None, None]:
         model, thinking_level = self._select_model_and_thinking(mode)
-        regime_analysis = self.rag.detect_regime(message, incident_date=incident_date)
+        retrieval_query = self._build_retrieval_query(message, history)
+        regime_analysis = self.rag.detect_regime(retrieval_query, incident_date=incident_date)
         retrieved_chunks = self.rag.retrieve(
-            message,
+            retrieval_query,
             top_k=top_k,
             api_key_override=api_key_override,
         )
@@ -409,7 +546,13 @@ class GeminiLegalCopilot:
             meta_payload["guardrails"] = guardrails
         yield _format_sse("meta", meta_payload)
 
-        xml_input = self._build_xml_input(message, retrieved_chunks, regime_analysis, language=language)
+        xml_input = self._build_xml_input(
+            message,
+            retrieved_chunks,
+            regime_analysis,
+            language=language,
+            history=history,
+        )
         tools = self._build_tools(
             use_web_search=use_web_search,
             file_search_store_name=file_search_store_name,
@@ -418,7 +561,6 @@ class GeminiLegalCopilot:
 
         interaction_id: Optional[str] = None
         answer_chunks: List[str] = []
-        step_types: Dict[int, str] = {}
 
         if prefix_text:
             answer_chunks.append(prefix_text)
@@ -434,46 +576,102 @@ class GeminiLegalCopilot:
                 tools=tools,
                 stream=True,
                 persona_mode=persona_mode,
+                skip_clarification=skip_clarification,
             )
-            stream = client.interactions.create(**kwargs)
 
-            for event in stream:
-                ev_type = str(getattr(event, "event_type", "") or "").strip().lower()
-                if ev_type in ("interaction.created", "interaction.start", "interaction.completed", "interaction.complete"):
-                    inter = getattr(event, "interaction", None)
-                    if inter is not None and getattr(inter, "id", None):
-                        interaction_id = inter.id
-                elif ev_type in ("step.start", "content.start"):
-                    step_idx = getattr(event, "index", None)
-                    step_obj = getattr(event, "step", None) or getattr(event, "content", None)
-                    if step_idx is not None and step_obj is not None:
-                        s_type = str(getattr(step_obj, "type", "") or "").strip().lower()
-                        if _is_thought_obj(step_obj):
-                            s_type = "thought"
-                        step_types[step_idx] = s_type
-                elif ev_type in ("step.delta", "content.delta"):
-                    step_idx = getattr(event, "index", None)
-                    if step_idx is not None and step_types.get(step_idx) in _THOUGHT_TYPES:
+            # Retry once without previous_interaction_id if stale/expired before any model text is emitted
+            pending_buffer = ""
+            in_clarify_block = False
+            emitted_any_model_text = False
+
+            for attempt in range(2):
+                step_types: Dict[int, str] = {}
+                try:
+                    stream = client.interactions.create(**kwargs)
+                    for event in stream:
+                        ev_type = str(getattr(event, "event_type", "") or "").strip().lower()
+                        if ev_type in ("interaction.created", "interaction.start", "interaction.completed", "interaction.complete"):
+                            inter = getattr(event, "interaction", None)
+                            if inter is not None and getattr(inter, "id", None):
+                                interaction_id = inter.id
+                        elif ev_type in ("step.start", "content.start"):
+                            step_idx = getattr(event, "index", None)
+                            step_obj = getattr(event, "step", None) or getattr(event, "content", None)
+                            if step_idx is not None and step_obj is not None:
+                                s_type = str(getattr(step_obj, "type", "") or "").strip().lower()
+                                if _is_thought_obj(step_obj):
+                                    s_type = "thought"
+                                step_types[step_idx] = s_type
+                        elif ev_type in ("step.delta", "content.delta"):
+                            step_idx = getattr(event, "index", None)
+                            if step_idx is not None and step_types.get(step_idx) in _THOUGHT_TYPES:
+                                continue
+                            ev_step_type = str(getattr(event, "step_type", "") or "").strip().lower()
+                            if ev_step_type in _THOUGHT_TYPES:
+                                continue
+                            delta = getattr(event, "delta", None)
+                            if delta is None or _is_thought_obj(delta):
+                                continue
+                            delta_type = str(getattr(delta, "type", "") or "").strip().lower()
+                            if delta_type != "text":
+                                continue
+                            text_piece = getattr(delta, "text", "") or ""
+                            if text_piece:
+                                answer_chunks.append(text_piece)
+                                pending_buffer += text_piece
+                                while pending_buffer:
+                                    if not in_clarify_block:
+                                        start_idx = pending_buffer.find(_CLARIFY_START)
+                                        if start_idx != -1:
+                                            visible = pending_buffer[:start_idx]
+                                            if visible:
+                                                emitted_any_model_text = True
+                                                yield _format_sse("delta", {"text": visible})
+                                            pending_buffer = pending_buffer[start_idx + len(_CLARIFY_START):]
+                                            in_clarify_block = True
+                                        else:
+                                            hold = _longest_marker_prefix_suffix(pending_buffer, _CLARIFY_START)
+                                            emit_len = len(pending_buffer) - hold
+                                            if emit_len > 0:
+                                                emitted_any_model_text = True
+                                                yield _format_sse("delta", {"text": pending_buffer[:emit_len]})
+                                                pending_buffer = pending_buffer[emit_len:]
+                                            break
+                                    else:
+                                        end_idx = pending_buffer.find(_CLARIFY_END)
+                                        if end_idx != -1:
+                                            pending_buffer = pending_buffer[end_idx + len(_CLARIFY_END):]
+                                            in_clarify_block = False
+                                        else:
+                                            # Keep only enough tail to detect closing marker across chunk boundaries
+                                            if len(pending_buffer) > len(_CLARIFY_END):
+                                                pending_buffer = pending_buffer[-len(_CLARIFY_END):]
+                                            break
+                        elif ev_type == "error":
+                            err_obj = getattr(event, "error", None)
+                            yield _format_sse("error", {"message": str(err_obj or "Streaming error")})
+                    break
+                except Exception as stream_exc:
+                    if attempt == 0 and not emitted_any_model_text and kwargs.pop("previous_interaction_id", None):
+                        logger.warning(
+                            "Streaming failed with previous_interaction_id; retrying with history fallback: %s",
+                            stream_exc,
+                        )
+                        pending_buffer = ""
+                        in_clarify_block = False
+                        answer_chunks = [prefix_text] if prefix_text else []
                         continue
-                    ev_step_type = str(getattr(event, "step_type", "") or "").strip().lower()
-                    if ev_step_type in _THOUGHT_TYPES:
-                        continue
-                    delta = getattr(event, "delta", None)
-                    if delta is None or _is_thought_obj(delta):
-                        continue
-                    delta_type = str(getattr(delta, "type", "") or "").strip().lower()
-                    if delta_type != "text":
-                        continue
-                    text_piece = getattr(delta, "text", "") or ""
-                    if text_piece:
-                        answer_chunks.append(text_piece)
-                        yield _format_sse("delta", {"text": text_piece})
-                elif ev_type == "error":
-                    err_obj = getattr(event, "error", None)
-                    yield _format_sse("error", {"message": str(err_obj or "Streaming error")})
+                    raise
+
+            # Flush any remaining safe trailing buffer that was not part of a clarify marker
+            if not in_clarify_block and pending_buffer:
+                safe_tail, _ = _extract_clarifying_questions(pending_buffer)
+                if safe_tail:
+                    yield _format_sse("delta", {"text": safe_tail})
 
             raw_full = _RAW_TAG_RE.sub("", "".join(answer_chunks))
-            sanitized = sanitize_output_guardrails(raw_full)
+            clean_answer, clarifying_questions = _extract_clarifying_questions(raw_full)
+            sanitized = sanitize_output_guardrails(clean_answer)
             full_answer = sanitized["text"]
             citations, confidence = self._verify_citations_natural(full_answer, retrieved_chunks)
 
@@ -503,6 +701,7 @@ class GeminiLegalCopilot:
                 "interaction_id": interaction_id,
                 "model": model,
                 "confidence": confidence,
+                "clarifying_questions": clarifying_questions,
             }
             if guardrails is not None:
                 done_payload["guardrails"] = {

@@ -182,6 +182,7 @@ def chat_endpoint(
                         "conversation_id": conversation_id,
                         "interaction_id": None,
                         "model": "guardrails",
+                        "clarifying_questions": [],
                         "guardrails": gr,
                     },
                 )
@@ -213,6 +214,7 @@ def chat_endpoint(
                 "unverified_flags": [],
             },
             "retrieved_chunks": [],
+            "clarifying_questions": [],
             "guardrails": gr,
         }
 
@@ -258,6 +260,8 @@ def chat_endpoint(
             conversation_id=conversation_id,
             mode=payload.mode,
             previous_interaction_id=prev_interaction_id,
+            history=payload.history,
+            skip_clarification=payload.skip_clarification,
             use_web_search=payload.use_web_search,
             file_search_store_name=payload.file_search_store_name,
             case_id=payload.case_id,
@@ -286,6 +290,8 @@ def chat_endpoint(
             message=payload.message,
             mode=payload.mode,
             previous_interaction_id=prev_interaction_id,
+            history=payload.history,
+            skip_clarification=payload.skip_clarification,
             use_web_search=payload.use_web_search,
             file_search_store_name=payload.file_search_store_name,
             case_id=payload.case_id,
@@ -338,6 +344,7 @@ def chat_endpoint(
         citations=result["citations"],
         confidence=result["confidence"],
         retrieved_chunks=result["retrieved_chunks"],
+        clarifying_questions=result.get("clarifying_questions", []),
     )
     return {**resp_obj.model_dump(), "guardrails": gr_out}
 

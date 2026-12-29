@@ -15,6 +15,14 @@ class ChatRequest(BaseModel):
         default=None,
         description="Previous Gemini Interactions API ID for server-side multi-turn state.",
     )
+    history: Optional[List[Dict[str, str]]] = Field(
+        default=None,
+        description="Recent prior turns [{role, content}] for reliable multi-turn memory across serverless restarts.",
+    )
+    skip_clarification: bool = Field(
+        default=False,
+        description="When true, skip clarifying questions and provide full exhaustive legal guidance immediately.",
+    )
     mode: Literal["fast", "deep"] = Field(
         default="fast",
         description="fast -> gemini-helium (medium thinking); deep -> gemini-4-neon (high thinking).",
@@ -79,6 +87,7 @@ class ChatResponse(BaseModel):
     citations: List[CitationItem] = Field(default_factory=list)
     confidence: ConfidenceSummary
     retrieved_chunks: List[Dict[str, Any]] = Field(default_factory=list)
+    clarifying_questions: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class CrosswalkRequest(BaseModel):

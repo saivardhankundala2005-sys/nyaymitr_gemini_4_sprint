@@ -15,6 +15,10 @@ if str(BACKEND_DIR) not in sys.path:
 
 from app.main import app  # noqa: E402
 from app.services.fir_analyzer import redact_pii_text  # noqa: E402
+from app.services.gemini_copilot import (  # noqa: E402
+    _build_system_instruction,
+    _extract_clarifying_questions,
+)
 from app.services.tracker_service import generate_ics_calendar, parse_cnr_number  # noqa: E402
 
 client = TestClient(app)
@@ -331,3 +335,68 @@ def test_guardrails_crisis_escalation(monkeypatch):
     assert d_upi["guardrails"]["status"] == "ESCALATED"
     assert "1930" in d_upi["answer"]
     assert "cybercrime.gov.in" in d_upi["answer"]
+
+
+# --- Multi-Turn Session Memory & Clarifying Questions Tests ---
+
+def test_build_xml_input_includes_conversation_history():
+    copilot = app.state.copilot
+    history = [
+        {"role": "user", "content": "A car hit my scooter near Banjara Hills yesterday."},
+        {"role": "assistant", "content": "Call 112 and get an MLC done immediately."},
+    ]
+    regime = {
+        "regime": "new_post_july_2024",
+        "cutoff_date": "2024-07-01",
+        "detected_date": "2026-12-28",
+        "summary": "Post-July 1, 2024 regime.",
+        "crosswalk_matches": [],
+    }
+    xml_out = copilot._build_xml_input(
+        "The police refused to take my FIR.",
+        retrieved_chunks=[],
+        regime_analysis=regime,
+        language="en",
+        history=history,
+    )
+    assert "<conversation_history>" in xml_out
+    assert '<turn role="user">A car hit my scooter near Banjara Hills yesterday.</turn>' in xml_out
+    assert '<turn role="assistant">Call 112 and get an MLC done immediately.</turn>' in xml_out
+    assert xml_out.index("</conversation_history>") < xml_out.index("<user_query")
+
+
+def test_extract_clarifying_questions_parses_and_strips_markers():
+    raw = (
+        "### 1. Direct Answer\n"
+        "You have the right to file a Zero-FIR under Section 173(1) BNSS, 2023.\n\n"
+        '<!--CLARIFY_JSON-->[{"id":"q1","question":"When did the incident happen?",'
+        '"placeholder":"e.g., Today / 15 Feb 2025",'
+        '"quick_options":["Today / Post-Jul 2024","Before Jul 2024","Not sure"]},'
+        '{"id":"q2","question":"Which city or state did this occur in?",'
+        '"placeholder":"e.g., Hyderabad, Telangana"}]<!--/CLARIFY_JSON-->'
+    )
+    cleaned, questions = _extract_clarifying_questions(raw)
+    assert "<!--CLARIFY_JSON-->" not in cleaned
+    assert "<!--/CLARIFY_JSON-->" not in cleaned
+    assert "Section 173(1) BNSS, 2023" in cleaned
+    assert len(questions) == 2
+    assert questions[0]["id"] == "q1"
+    assert questions[0]["quick_options"] == ["Today / Post-Jul 2024", "Before Jul 2024", "Not sure"]
+    assert questions[1]["id"] == "q2"
+
+    # Also strips any unclosed tail marker safely
+    unclosed = "Immediate advice here.\n<!--CLARIFY_JSON-->[{\"id\":\"q1\""
+    cleaned_unclosed, qs_unclosed = _extract_clarifying_questions(unclosed)
+    assert cleaned_unclosed == "Immediate advice here."
+    assert qs_unclosed == []
+
+
+def test_skip_clarification_disables_clarifying_instructions():
+    normal_prompt = _build_system_instruction("citizen", skip_clarification=False)
+    assert "CLARIFYING QUESTIONS RULE" in normal_prompt
+    assert "append 2 to 4 short, practical clarifying questions" in normal_prompt
+
+    skipped_prompt = _build_system_instruction("citizen", skip_clarification=True)
+    assert "CLARIFYING QUESTIONS OVERRIDE" in skipped_prompt
+    assert "Do NOT ask any clarifying questions and do NOT emit <!--CLARIFY_JSON-->" in skipped_prompt
+    assert "append 2 to 4 short, practical clarifying questions" not in skipped_prompt

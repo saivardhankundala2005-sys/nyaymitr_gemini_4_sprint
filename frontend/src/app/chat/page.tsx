@@ -45,6 +45,7 @@ import {
 import { useApp } from "@/context/AppContext";
 import {
   CitationItem,
+  ClarifyingQuestion,
   StreamChatRequest,
   speakText,
   streamChat,
@@ -73,6 +74,8 @@ interface UiMessage {
   };
   regime?: string;
   guardrails?: GuardrailMeta;
+  clarifying_questions?: ClarifyingQuestion[];
+  clarificationDismissed?: boolean;
   timestamp: string;
 }
 
@@ -82,6 +85,7 @@ interface ChatSession {
   folder: string;
   updatedAt: string;
   offenseDate: string;
+  interactionId?: string;
   messages: UiMessage[];
 }
 
@@ -270,8 +274,53 @@ function formatRelativeTime(iso: string): string {
   }
 }
 
+function stripClarifyMarker(text: string): string {
+  const markerIdx = text.indexOf("<!--CLARIFY_JSON");
+  if (markerIdx !== -1) {
+    return text.slice(0, markerIdx).trimEnd();
+  }
+  const partialMatch = text.match(
+    /<!--(?:C(?:L(?:A(?:R(?:I(?:F(?:Y(?:_(?:J(?:S(?:O(?:N(?:--(?:>)?)?)?)?)?)?)?)?)?)?)?)?)?)?$/
+  );
+  if (partialMatch && partialMatch.index !== undefined) {
+    return text.slice(0, partialMatch.index).trimEnd();
+  }
+  return text;
+}
+
+function parseClarifyingQuestionsFromMeta(
+  meta: Record<string, unknown>
+): ClarifyingQuestion[] | undefined {
+  const raw = meta.clarifying_questions;
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const parsed: ClarifyingQuestion[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const question =
+      typeof rec.question === "string" ? rec.question.trim() : "";
+    if (!question) continue;
+    const id =
+      typeof rec.id === "string" && rec.id.trim()
+        ? rec.id.trim()
+        : `q-${i + 1}`;
+    const placeholder =
+      typeof rec.placeholder === "string" && rec.placeholder.trim()
+        ? rec.placeholder.trim()
+        : undefined;
+    const quick_options = Array.isArray(rec.quick_options)
+      ? rec.quick_options
+          .filter((opt): opt is string => typeof opt === "string" && opt.trim().length > 0)
+          .map((opt) => opt.trim())
+      : undefined;
+    parsed.push({ id, question, placeholder, quick_options });
+  }
+  return parsed.length > 0 ? parsed : undefined;
+}
+
 function cleanTextForCopy(text: string): string {
-  return text
+  return stripClarifyMarker(text)
     .replace(
       /\s*\[(?:\s*(?:SOURCE|SC|BARE_ACT|ACT|STATUTE|CIT|REF|DOC|CASE)[\s_-]*\d+\s*(?:,\s*(?:SOURCE|SC|BARE_ACT|ACT|STATUTE|CIT|REF|DOC|CASE)[\s_-]*\d+\s*)*|\s*\d+\s*(?:,\s*\d+\s*)*)\]/gi,
       ""
@@ -335,6 +384,7 @@ export default function AskCopilotPage() {
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [copiedCitIdx, setCopiedCitIdx] = useState<number | null>(null);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const [clarifyAnswers, setClarifyAnswers] = useState<Record<string, string>>({});
 
   // Refs for smart auto-scroll, auto-growing textarea, audio, abort
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -772,7 +822,11 @@ export default function AskCopilotPage() {
     setIsStreaming(false);
   };
 
-  const handleSend = async (overrideText?: string, overrideDate?: string) => {
+  const handleSend = async (
+    overrideText?: string,
+    overrideDate?: string,
+    opts?: { skipClarification?: boolean }
+  ) => {
     const promptText = (overrideText ?? input).trim();
     if (!promptText || isStreaming) return;
 
@@ -783,6 +837,9 @@ export default function AskCopilotPage() {
     setErrorBanner("");
     if (!overrideText) setInput("");
     isNearBottomRef.current = true;
+
+    const targetSessionId = activeSessionId;
+    const previousInteractionId = activeSession?.interactionId;
 
     const nowTime = new Date().toLocaleTimeString([], {
       hour: "2-digit",
@@ -806,10 +863,13 @@ export default function AskCopilotPage() {
       timestamp: nowTime,
     };
 
-    const historyPayload = messages.map((m) => ({
-      role: m.role,
-      content: m.content,
-    }));
+    const historyPayload = messages
+      .filter((m) => m.content.trim().length > 0)
+      .slice(-10)
+      .map((m) => ({
+        role: m.role,
+        content: stripClarifyMarker(m.content),
+      }));
 
     setMessages((prev) => [...prev, userMsg, assistantPlaceholder]);
     setIsStreaming(true);
@@ -821,7 +881,7 @@ export default function AskCopilotPage() {
     let collectedCitations: CitationItem[] = [];
     let collectedMeta: Record<string, unknown> = {};
 
-    const payload = {
+    const payload: StreamChatRequest = {
       message: promptText,
       history: historyPayload,
       language,
@@ -829,11 +889,13 @@ export default function AskCopilotPage() {
       persona_mode: personaMode,
       case_id: activeCaseId,
       conversation_id: conversationId,
+      previous_interaction_id: previousInteractionId,
+      skip_clarification: Boolean(opts?.skipClarification),
       mode: model === "gemini-4-neon" ? "deep" : "fast",
       use_web_search: useWebSearch,
       incident_date: effectiveDate || undefined,
       stream: true,
-    } as StreamChatRequest;
+    };
 
     try {
       await streamChat(
@@ -860,6 +922,19 @@ export default function AskCopilotPage() {
             if (typeof meta.conversation_id === "string") {
               setConversationId(meta.conversation_id);
             }
+            if (
+              typeof meta.interaction_id === "string" &&
+              meta.interaction_id.trim()
+            ) {
+              const nextInteractionId = meta.interaction_id.trim();
+              setSessions((prev) =>
+                prev.map((s) =>
+                  s.id === targetSessionId
+                    ? { ...s, interactionId: nextInteractionId }
+                    : s
+                )
+              );
+            }
             if (Array.isArray(meta.citations)) {
               collectedCitations = meta.citations as CitationItem[];
               setSelectedSourceMsgId(assistantId);
@@ -869,6 +944,8 @@ export default function AskCopilotPage() {
               collectedCitations
             );
             const guardrails = parseGuardrailsFromMeta(collectedMeta);
+            const clarifyingQuestions =
+              parseClarifyingQuestionsFromMeta(collectedMeta);
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
@@ -880,6 +957,8 @@ export default function AskCopilotPage() {
                           : m.citations,
                       confidence: conf,
                       guardrails: guardrails ?? m.guardrails,
+                      clarifying_questions:
+                        clarifyingQuestions ?? m.clarifying_questions,
                       regime:
                         typeof meta.regime === "string"
                           ? meta.regime
@@ -894,16 +973,34 @@ export default function AskCopilotPage() {
               collectedMeta,
               collectedCitations
             );
+            const clarifyingQuestions =
+              parseClarifyingQuestionsFromMeta(collectedMeta);
+            if (
+              typeof collectedMeta.interaction_id === "string" &&
+              collectedMeta.interaction_id.trim()
+            ) {
+              const nextInteractionId = collectedMeta.interaction_id.trim();
+              setSessions((prev) =>
+                prev.map((s) =>
+                  s.id === targetSessionId
+                    ? { ...s, interactionId: nextInteractionId }
+                    : s
+                )
+              );
+            }
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
                   ? {
                       ...m,
+                      content: stripClarifyMarker(m.content),
                       citations:
                         m.citations.length > 0
                           ? m.citations
                           : collectedCitations,
                       confidence: m.confidence ?? conf,
+                      clarifying_questions:
+                        clarifyingQuestions ?? m.clarifying_questions,
                     }
                   : m
               )
@@ -934,6 +1031,47 @@ export default function AskCopilotPage() {
     } finally {
       setIsStreaming(false);
     }
+  };
+
+  const handleDismissClarification = (msgId: string) => {
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msgId ? { ...m, clarificationDismissed: true } : m
+      )
+    );
+  };
+
+  const handleSubmitClarification = (msg: UiMessage) => {
+    const questions = msg.clarifying_questions ?? [];
+    const lines = questions
+      .map((q) => {
+        const answer = (clarifyAnswers[`${msg.id}:${q.id}`] ?? "").trim();
+        return answer ? `- ${q.question}: ${answer}` : null;
+      })
+      .filter((line): line is string => Boolean(line));
+
+    handleDismissClarification(msg.id);
+
+    if (lines.length === 0) {
+      void handleSend(
+        "Please skip the clarifying questions and give me the complete step-by-step legal procedure covering the main scenarios.",
+        undefined,
+        { skipClarification: true }
+      );
+      return;
+    }
+
+    const formattedDetails = `Here are the additional details:\n${lines.join("\n")}`;
+    void handleSend(formattedDetails);
+  };
+
+  const handleSkipClarification = (msgId: string) => {
+    handleDismissClarification(msgId);
+    void handleSend(
+      "Please skip the clarifying questions and give me the complete step-by-step legal procedure covering the main scenarios.",
+      undefined,
+      { skipClarification: true }
+    );
   };
 
   // Reusable Left Sidebar Content (used in desktop column & mobile drawer)
@@ -1682,7 +1820,7 @@ export default function AskCopilotPage() {
 
                         {/* Clean Markdown Legal Answer */}
                         <div className="rounded-2xl border border-slate-200/80 bg-white px-5 py-4 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
-                          {!msg.content ? (
+                          {!stripClarifyMarker(msg.content) ? (
                             <div className="flex items-center gap-2.5 py-1 text-xs font-medium text-slate-500">
                               <Loader2 className="h-4 w-4 animate-spin text-amber-600" />
                               <span>
@@ -1691,7 +1829,9 @@ export default function AskCopilotPage() {
                               </span>
                             </div>
                           ) : (
-                            <MarkdownAnswer content={msg.content} />
+                            <MarkdownAnswer
+                              content={stripClarifyMarker(msg.content)}
+                            />
                           )}
 
                           {/* Bottom Action Row on every completed answer */}
@@ -1771,6 +1911,122 @@ export default function AskCopilotPage() {
                             </div>
                           )}
                         </div>
+
+                        {/* Interactive Clarifying Questions Card (latest assistant message only) */}
+                        {msg.id === lastAssistantId &&
+                          msg.clarifying_questions &&
+                          msg.clarifying_questions.length > 0 &&
+                          !msg.clarificationDismissed &&
+                          !isStreaming && (
+                            <motion.div
+                              initial={{ opacity: 0, y: 6 }}
+                              animate={{ opacity: 1, y: 0 }}
+                              transition={{ duration: 0.2 }}
+                              className="rounded-2xl border border-amber-300/80 bg-[#FAF7F0] p-4 shadow-[0_4px_18px_rgba(180,130,40,0.08)]"
+                            >
+                              <div className="mb-3 flex items-center gap-2">
+                                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-amber-300/80 bg-amber-100/80 text-amber-700">
+                                  <Sparkles
+                                    className="h-3.5 w-3.5"
+                                    aria-hidden="true"
+                                  />
+                                </span>
+                                <h3 className="text-xs font-bold tracking-tight text-slate-900">
+                                  A few quick details for a complete legal plan
+                                  (optional)
+                                </h3>
+                              </div>
+
+                              <div className="space-y-3">
+                                {msg.clarifying_questions.map((q) => {
+                                  const answerKey = `${msg.id}:${q.id}`;
+                                  const currentVal =
+                                    clarifyAnswers[answerKey] ?? "";
+                                  return (
+                                    <div
+                                      key={q.id}
+                                      className="rounded-xl border border-amber-200/70 bg-white/90 p-3"
+                                    >
+                                      <label
+                                        htmlFor={`clarify-${answerKey}`}
+                                        className="block text-xs font-semibold text-slate-800"
+                                      >
+                                        {q.question}
+                                      </label>
+
+                                      {q.quick_options &&
+                                        q.quick_options.length > 0 && (
+                                          <div className="mt-2 flex flex-wrap gap-1.5">
+                                            {q.quick_options.map((opt) => {
+                                              const isSelected =
+                                                currentVal === opt;
+                                              return (
+                                                <button
+                                                  key={opt}
+                                                  type="button"
+                                                  onClick={() =>
+                                                    setClarifyAnswers(
+                                                      (prev) => ({
+                                                        ...prev,
+                                                        [answerKey]: opt,
+                                                      })
+                                                    )
+                                                  }
+                                                  className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+                                                    isSelected
+                                                      ? "border-amber-500 bg-amber-500 text-slate-950 shadow-xs"
+                                                      : "border-amber-200/90 bg-amber-50/70 text-amber-950 hover:border-amber-400 hover:bg-amber-100/80"
+                                                  }`}
+                                                >
+                                                  {opt}
+                                                </button>
+                                              );
+                                            })}
+                                          </div>
+                                        )}
+
+                                      <input
+                                        id={`clarify-${answerKey}`}
+                                        type="text"
+                                        value={currentVal}
+                                        onChange={(e) =>
+                                          setClarifyAnswers((prev) => ({
+                                            ...prev,
+                                            [answerKey]: e.target.value,
+                                          }))
+                                        }
+                                        placeholder={
+                                          q.placeholder ||
+                                          "Type your answer or leave blank..."
+                                        }
+                                        className="mt-2 w-full rounded-lg border border-slate-200 bg-[#FAF9F6] px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 transition focus:border-amber-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/15"
+                                      />
+                                    </div>
+                                  );
+                                })}
+                              </div>
+
+                              <div className="mt-3.5 flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handleSubmitClarification(msg)}
+                                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#070B14] px-3.5 py-2 text-xs font-bold text-amber-300 shadow-xs transition hover:bg-slate-800 hover:text-amber-200"
+                                >
+                                  <span>Submit Details →</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleSkipClarification(msg.id)
+                                  }
+                                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:border-amber-400 hover:bg-amber-50/70 hover:text-slate-950"
+                                >
+                                  <span>Skip &amp; Give Full Answer Now</span>
+                                </button>
+                              </div>
+                            </motion.div>
+                          )}
                       </div>
                     </motion.div>
                   );

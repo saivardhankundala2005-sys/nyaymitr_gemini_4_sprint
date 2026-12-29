@@ -14,6 +14,13 @@ export interface ChatMessage {
   content: string;
 }
 
+export interface ClarifyingQuestion {
+  id: string;
+  question: string;
+  placeholder?: string;
+  quick_options?: string[];
+}
+
 export interface CitationItem {
   act?: string;
   section?: string;
@@ -26,11 +33,18 @@ export interface CitationItem {
 
 export interface StreamChatRequest {
   message: string;
-  history?: ChatMessage[];
+  history?: Array<{ role: "user" | "assistant"; content: string }>;
   language?: LanguageCode;
   model?: ModelId;
   case_id?: string;
   persona_mode?: "citizen" | "advocate";
+  conversation_id?: string;
+  previous_interaction_id?: string;
+  skip_clarification?: boolean;
+  mode?: string;
+  use_web_search?: boolean;
+  incident_date?: string;
+  stream?: boolean;
 }
 
 export type ChatRequest = StreamChatRequest;
@@ -303,6 +317,15 @@ export async function streamChat(
       }
       if (parsed.meta && typeof parsed.meta === "object") {
         callbacks.onMeta?.(parsed.meta);
+      } else if (
+        parsed.interaction_id !== undefined ||
+        parsed.clarifying_questions !== undefined ||
+        parsed.conversation_id !== undefined ||
+        parsed.confidence !== undefined ||
+        parsed.guardrails !== undefined ||
+        parsed.regime !== undefined
+      ) {
+        callbacks.onMeta?.(parsed as Record<string, unknown>);
       }
     } catch (err) {
       if (err instanceof SyntaxError) {
